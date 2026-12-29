@@ -1,9 +1,0 @@
-{
-  "version": 1,
-  "sampleRate": 48000,
-  "regions": [
-    { "id": "r1", "effectType": "throw",   "startSample": 6000,  "endSample": 12000 },
-    { "id": "r2", "effectType": "reverse", "startSample": 24000, "endSample": 36000 },
-    { "id": "r3", "effectType": "stutter", "startSample": 30000, "endSample": 42000 }
-  ]
-}
