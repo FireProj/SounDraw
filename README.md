@@ -12,12 +12,25 @@ Plugin VST3 per FL Studio: effetti vocali su regioni disegnate. Windows prima, M
 
 ## Uso
 
-Per ora il plugin non fa nulla: l'audio passa invariato.
+1. Metti SounDraw su un inserto vuoto del mixer (o sul canale della voce, con la clip in playlist mutata).
+2. **Carica voce** (WAV, AIFF o FLAC, mono o stereo, massimo 20 minuti) o trascina il file sulla finestra.
+3. **Inizio a battuta**: la battuta della playlist in cui parte la voce.
+4. Premi play in FL: la voce segue il transport. A FL fermo usa **Play** nel plugin; clic sulla striscia in alto per scegliere il punto.
+5. Scegli l'effetto e trascina sulla waveform per disegnare una regione.
+   - Trascina la regione per spostarla, i bordi per ridimensionarla.
+   - Tasto destro, **Cancella** o Canc per eliminarla.
+   - Shift + trascina per disegnare sopra un'altra regione.
+
+La voce si somma all'audio in ingresso. Il progetto salva regioni e percorso del file, non l'audio:
+se sposti il file, ricaricalo e le regioni restano.
+
+**Limiti attuali:** le regioni non cambiano ancora il suono; BPM fisso (niente automazione del tempo).
+Se a FL fermo il Play interno non suona, disattiva **Smart disable** per il plugin.
 
 ## Fasi
 
-- [ ] 1. Plugin vuoto e build Windows (da provare in FL Studio)
-- [ ] 2. Caricamento voce, waveform, play sincronizzato, regioni, salvataggio
+- [x] 1. Plugin vuoto e build Windows
+- [ ] 2. Caricamento voce, waveform, play sincronizzato, regioni, salvataggio (da provare)
 - [ ] 3. Motore regioni, Throw, code, CLI offline
 - [ ] 4. Reverse con pre-roll, Stutter
 - [ ] 5. Export wet e bounce, trascinamento in playlist (fine V1)
