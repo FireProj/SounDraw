@@ -7,9 +7,9 @@ static juce::Colour colourFor (const juce::String& effect)
     return juce::Colour (0xffd9605a);
 }
 
-// Minimo e massimo per colonna di (audio - minus) sui primi total campioni.
-static std::vector<juce::Range<float>> columns (const juce::AudioBuffer<float>& audio,
-                                                const juce::AudioBuffer<float>* minus, int total, int width)
+// Minimo e massimo per colonna di audio[offset + i] * gain[i], per i < total.
+static std::vector<juce::Range<float>> columns (const juce::AudioBuffer<float>& audio, int offset,
+                                                const float* gain, int total, int width)
 {
     std::vector<juce::Range<float>> result;
     for (int x = 0; x < width; ++x)
@@ -19,7 +19,7 @@ static std::vector<juce::Range<float>> columns (const juce::AudioBuffer<float>& 
         juce::Range<float> range;
         for (int c = 0; c < audio.getNumChannels(); ++c)
             for (int i = from; i < to; ++i)
-                range = range.getUnionWith (audio.getSample (c, i) - (minus != nullptr ? minus->getSample (c, i) : 0.0f));
+                range = range.getUnionWith (audio.getSample (c, offset + i) * (gain != nullptr ? gain[i] : 1.0f));
         result.push_back (range);
     }
     return result;
@@ -36,8 +36,9 @@ void Waveform::refresh()
     {
         const auto& dry = voice->audio;
         const int width = juce::jmax (1, getWidth());
-        peaks = columns (dry, nullptr, dry.getNumSamples(), width);
-        wetPeaks = columns (rendered->audio, &dry, dry.getNumSamples(), width);
+        const auto& fx = rendered->effects;
+        peaks = columns (dry, 0, fx.dryGain.data(), dry.getNumSamples(), width);
+        wetPeaks = columns (fx.wet, fx.preRoll, nullptr, dry.getNumSamples(), width);
     }
     if (getSelected() == nullptr)
         selected = 0;
@@ -116,7 +117,7 @@ void Waveform::paint (juce::Graphics& g)
         }
     };
     draw (peaks, juce::Colour (0xffd0d0d0), 0.0f);
-    draw (wetPeaks, juce::Colour (0xc0e8a33d), 1.0f); // eco degli effetti
+    draw (wetPeaks, juce::Colour (0xc0e8a33d), 1.0f); // effetti
 
     for (const auto& r : regions)
     {
@@ -188,7 +189,7 @@ void Waveform::mouseDrag (const juce::MouseEvent& e)
         {
             for (const auto& r : regions)
                 selected = juce::jmax (selected, r.id);
-            regions.push_back ({ ++selected, newEffect, 0, 0 });
+            regions.push_back (makeRegion (++selected, newEffect));
         }
     }
 

@@ -1,6 +1,5 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
-#include "Engine.h"
 
 SounDrawProcessor::SounDrawProcessor()
     : AudioProcessor (BusesProperties()
@@ -56,7 +55,7 @@ void SounDrawProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 if (*b > 0)
                     hostBpm.store (*b);
             if (const auto s = info->getTimeSignature())
-                beatsPerBar = 4.0 * s->numerator / juce::jmax (1, s->denominator);
+                hostBeatsPerBar.store (4.0 * s->numerator / juce::jmax (1, s->denominator));
             if (const auto t = info->getTimeInSamples())
             {
                 hostRunning = info->getIsPlaying();
@@ -73,19 +72,26 @@ void SounDrawProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             localPosition = (juce::int64) ((double) seekTo * v.rate / v.sourceRate);
 
         // La voce parte dall'inizio della battuta scelta (BPM fisso).
-        const auto offset = (juce::int64) std::llround ((startBar.load() - 1) * beatsPerBar * 60.0 / hostBpm.load() * v.rate);
+        const auto offset = (juce::int64) std::llround ((startBar.load() - 1) * hostBeatsPerBar.load() * 60.0 / hostBpm.load() * v.rate);
         if (hostRunning)
             localPlaying.store (false);
 
         const bool local = ! hostRunning && localPlaying.load();
+        const int preRoll = now->effects.preRoll;
+        // Dall'inizio, il play interno fa sentire anche l'ingresso anticipato.
+        if (local && ! wasLocal && localPosition == 0)
+            localPosition = -preRoll;
+        wasLocal = local;
         const auto position = hostRunning ? hostPosition - offset : localPosition;
-        player.process (buffer, now->audio, hostRunning || local, position,
-                        previous != nullptr && previous != now ? &previous->audio : nullptr);
+        Clip old;
+        if (previous != nullptr && previous != now)
+            old = { &previous->audio, previous->effects.preRoll };
+        player.process (buffer, { &now->audio, preRoll }, hostRunning || local, position, old);
 
         if (local)
         {
             localPosition += buffer.getNumSamples();
-            if (localPosition >= now->audio.getNumSamples())
+            if (localPosition >= now->audio.getNumSamples() - preRoll)
             {
                 localPosition = 0;
                 localPlaying.store (false);
@@ -113,10 +119,9 @@ void SounDrawProcessor::rebuild (std::shared_ptr<const Voice> voice)
     {
         next = std::make_shared<Rendered>();
         next->voice = voice;
-        next->audio = renderWet (voice->audio, voice->rate, voice->sourceRate, regions, renderedBpm);
-        for (int c = 0; c < next->audio.getNumChannels(); ++c)
-            next->audio.addFrom (c, 0, voice->audio, c, 0, voice->audio.getNumSamples());
-        tail = (next->audio.getNumSamples() - voice->audio.getNumSamples()) / voice->rate;
+        next->effects = renderEffects (voice->audio, voice->rate, voice->sourceRate, regions, renderedBpm);
+        next->audio = mixdown (voice->audio, next->effects);
+        tail = (next->audio.getNumSamples() - next->effects.preRoll - voice->audio.getNumSamples()) / voice->rate;
     }
     tailSeconds.store (tail);
 
@@ -136,6 +141,15 @@ void SounDrawProcessor::freeRetired()
     retired.erase (std::remove_if (retired.begin(), retired.end(),
                                    [a, b] (const auto& r) { return r.get() != a && r.get() != b; }),
                    retired.end());
+}
+
+double SounDrawProcessor::getCutPreRollSeconds() const
+{
+    const auto r = getRendered();
+    if (r == nullptr)
+        return 0.0;
+    const double offset = (startBar.load() - 1) * hostBeatsPerBar.load() * 60.0 / hostBpm.load();
+    return juce::jmax (0.0, r->effects.preRoll / r->voice->rate - offset);
 }
 
 void SounDrawProcessor::updateForTempo()
@@ -270,7 +284,7 @@ void SounDrawProcessor::setStateInformation (const void* data, int size)
     std::vector<Region> restored;
     for (const auto* e : xml->getChildWithTagNameIterator ("region"))
     {
-        const Region defaults;
+        const auto defaults = makeRegion (0, e->getStringAttribute ("effect"));
         const auto r = sanitised ({ e->getIntAttribute ("id"), e->getStringAttribute ("effect"),
                                     e->getStringAttribute ("start").getLargeIntValue(),
                                     e->getStringAttribute ("end").getLargeIntValue(),

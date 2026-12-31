@@ -3,6 +3,7 @@
 #include <atomic>
 #include <vector>
 
+#include "Engine.h"
 #include "Player.h"
 #include "Region.h"
 #include "Voice.h"
@@ -12,7 +13,8 @@
 struct Rendered
 {
     std::shared_ptr<const Voice> voice;
-    juce::AudioBuffer<float> audio; // voce + effetti, code comprese
+    Effects effects;
+    juce::AudioBuffer<float> audio; // voce + effetti, ingressi e code compresi
 };
 
 class SounDrawProcessor final : public juce::AudioProcessor,
@@ -59,6 +61,8 @@ public:
     void setStartBar (int);
 
     void toggleLocalPlay() { localPlaying.store (! localPlaying.load()); }
+    // Secondi di effetto che cadono prima dello zero del progetto (quindi non si sentono in FL).
+    double getCutPreRollSeconds() const;
     void seek (juce::int64 sourceSample);
     bool isPlaying() const { return localPlaying.load() || hostPlaying.load(); }
     bool isHostPlaying() const { return hostPlaying.load(); }
@@ -85,12 +89,12 @@ private:
     std::atomic<bool> localPlaying { false }, hostPlaying { false };
     std::atomic<juce::int64> seekTarget { -1 }, shownPosition { 0 };
     std::atomic<int> startBar { 1 };
-    std::atomic<double> hostBpm { 120.0 }, tailSeconds { 0.0 };
+    std::atomic<double> hostBpm { 120.0 }, tailSeconds { 0.0 }, hostBeatsPerBar { 4.0 };
 
     // Solo thread audio.
     Player player;
     juce::int64 localPosition = 0;
-    double beatsPerBar = 4.0;
+    bool wasLocal = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SounDrawProcessor)
 };

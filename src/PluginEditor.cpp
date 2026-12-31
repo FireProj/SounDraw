@@ -26,7 +26,6 @@ SounDrawEditor::SounDrawEditor (SounDrawProcessor& p)
     for (auto* c : std::initializer_list<juce::Component*> { &divisionLabel, &division, &feedbackLabel, &feedback,
                                                             &mixLabel, &mix })
         addChildComponent (c);
-    division.addItemList (divisions, 1);
     division.onChange = [this]
     {
         waveform.updateSelected ([this] (Region& r) { r.division = division.getSelectedItemIndex(); });
@@ -131,23 +130,29 @@ void SounDrawEditor::changeListenerCallback (juce::ChangeBroadcaster*)
 {
     bar.setText (juce::String (processor.getStartBar()), juce::dontSendNotification);
     const auto file = processor.getVoiceFile();
-    status.setText (processor.getVoice() != nullptr
-                        ? file.getFileName() + "  -  Reverse e Stutter arrivano nella fase 4"
-                        : juce::String ("Nessuna voce caricata"),
-                    juce::dontSendNotification);
+    auto text = processor.getVoice() != nullptr ? file.getFileName() : juce::String ("Nessuna voce caricata");
+    if (const double cut = processor.getCutPreRollSeconds(); cut > 0.001)
+        text << "  -  il Reverse inizia " << juce::String (cut, 2) << " s prima del progetto: alza \"Inizio a battuta\"";
+    status.setText (text, juce::dontSendNotification);
     waveform.refresh();
 }
 
-// I controlli compaiono solo per una regione Throw selezionata.
+// Controlli della regione selezionata, con i nomi adatti al suo effetto.
 void SounDrawEditor::showSelected()
 {
     const auto* r = waveform.getSelected();
-    const bool show = r != nullptr && r->effectType == "throw";
-    for (auto* c : std::initializer_list<juce::Component*> { &divisionLabel, &division, &feedbackLabel, &feedback,
-                                                            &mixLabel, &mix })
-        c->setVisible (show);
-    if (! show)
+    const bool echo = r != nullptr && r->effectType == "throw";
+    for (auto* c : std::initializer_list<juce::Component*> { &divisionLabel, &division, &mixLabel, &mix })
+        c->setVisible (r != nullptr);
+    feedbackLabel.setVisible (echo);
+    feedback.setVisible (echo);
+    if (r == nullptr)
         return;
+    const bool reverse = r->effectType == "reverse", stutter = r->effectType == "stutter";
+    divisionLabel.setText (reverse ? "Ingresso" : stutter ? "Passo" : "Tempo eco", juce::dontSendNotification);
+    mixLabel.setText (echo ? "Volume eco" : stutter ? "Mix" : "Volume", juce::dontSendNotification);
+    division.clear (juce::dontSendNotification);
+    division.addItemList (choicesFor (r->effectType), 1);
     division.setSelectedItemIndex (r->division, juce::dontSendNotification);
     feedback.setValue (r->feedback * 100.0f, juce::dontSendNotification);
     mix.setValue (r->mix * 100.0f, juce::dontSendNotification);

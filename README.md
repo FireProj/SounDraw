@@ -24,18 +24,25 @@ Plugin VST3 per FL Studio: effetti vocali su regioni disegnate. Windows prima, M
 La voce si somma all'audio in ingresso. Il progetto salva regioni e percorso del file, non l'audio:
 se sposti il file, ricaricalo e le regioni restano.
 
-Con una regione **Throw** selezionata scegli tempo dell'eco, ripetizioni e volume. L'eco segue il BPM di FL,
-continua oltre la regione (fino a 30 s) e la voce originale non viene toccata.
+Clic su una regione per regolarla:
 
-**Limiti attuali:** Reverse e Stutter non hanno ancora effetto; BPM fisso (niente automazione del tempo).
-Se a FL fermo il Play interno non suona, disattiva **Smart disable** per il plugin.
+| Effetto | Cosa fa | Controlli |
+|---|---|---|
+| **Throw** | Eco a tempo che continua oltre la regione (max 30 s); la voce resta. | tempo eco, ripetizioni, volume |
+| **Reverse** | Riverbero al contrario che cresce e arriva sull'attacco della regione, senza spostarlo. | durata ingresso (1-8 battiti), volume |
+| **Stutter** | Ripete a tempo l'inizio della regione al posto della voce. | passo (1/4-1/32), mix |
+
+Un Reverse su una parola all'inizio del file comincia prima della voce: in FL si sente solo se
+**Inizio a battuta** è almeno 2 (la finestra lo segnala).
+
+**Limiti attuali:** BPM fisso (niente automazione del tempo).
 
 ## Fasi
 
 - [x] 1. Plugin vuoto e build Windows
 - [x] 2. Caricamento voce, waveform, play sincronizzato, regioni, salvataggio
-- [ ] 3. Motore regioni, Throw, code, CLI offline (da provare)
-- [ ] 4. Reverse con pre-roll, Stutter
+- [x] 3. Motore regioni, Throw, code, CLI offline
+- [ ] 4. Reverse con pre-roll, Stutter (da provare)
 - [ ] 5. Export wet e bounce, trascinamento in playlist (fine V1)
 - [ ] 6. Curve, duplica, CLEAR, bypass, snap, loop, traccia beat
 - [ ] 7. Tape, Phone
@@ -56,6 +63,9 @@ Render offline (stesso motore del plugin), con `--wet` per i soli effetti:
 
     { "bpm": 120, "regions": [ { "effect": "throw", "start": 48000, "end": 72000,
                                  "division": "1/8", "feedback": 0.4, "mix": 0.6 } ] }
+
+`effect`: `throw`, `reverse`, `stutter`. Se un Reverse richiede anticipo, l'uscita inizia prima della voce
+(il numero di campioni viene stampato).
 
 ## Licenza
 

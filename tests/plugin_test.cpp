@@ -93,38 +93,113 @@ static juce::AudioBuffer<float> syllables (int length, double rate)
     return a;
 }
 
-static void testEngine (double rate)
+// Bounce come lo fa il plugin.
+static juce::AudioBuffer<float> bounce (const juce::AudioBuffer<float>& dry, double rate,
+                                        const std::vector<Region>& regions, double bpm)
+{
+    return mixdown (dry, renderEffects (dry, rate, rate, regions, bpm));
+}
+
+static bool silent (const juce::AudioBuffer<float>& a, int start, int length)
+{
+    return juce::exactlyEqual (a.getMagnitude (start, length), 0.0f);
+}
+
+static void testThrow (double rate)
 {
     // Impulso: gli echi cadono esattamente a tempo (1/8 a 120 BPM = 0,25 s).
     juce::AudioBuffer<float> dry (1, (int) rate);
     dry.clear();
     const int hit = 1000, delay = (int) (rate * 0.25);
     dry.setSample (0, hit, 0.5f);
-    Region r { 1, "throw", 0, 4000, 1.0f, 0.5f, 3 };
-    auto wet = renderWet (dry, rate, rate, { r }, 120.0);
-    CHECK (juce::exactlyEqual (wet.getMagnitude (0, hit + delay), 0.0f));
+    const auto wet = renderEffects (dry, rate, rate, { { 1, "throw", 0, 4000, 1.0f, 0.5f, 3 } }, 120.0).wet;
+    CHECK (silent (wet, 0, hit + delay));
     CHECK (std::abs (wet.getSample (0, hit + delay) - 0.5f) < 1.0e-6f);
     CHECK (wet.getMagnitude (hit + 2 * delay - 2, 400) > 0.05f);
-    CHECK (wet.getNumSamples() > (int) rate);                        // la coda va oltre la fine
+    CHECK (wet.getNumSamples() > (int) rate);                         // la coda va oltre la fine
     CHECK (wet.getMagnitude (wet.getNumSamples() - 16, 16) < 0.001f); // e finisce in silenzio
+    const auto outside = renderEffects (dry, rate, rate, { { 1, "throw", 2000, 4000 } }, 120.0);
+    CHECK (silent (outside.wet, 0, outside.wet.getNumSamples()));
+}
 
-    // Fuori dalla regione niente eco; regioni non Throw per ora ignorate.
-    CHECK (juce::exactlyEqual (renderWet (dry, rate, rate, { { 1, "throw", 2000, 4000 } }, 120.0).getMagnitude (0, (int) rate), 0.0f));
-    CHECK (juce::exactlyEqual (renderWet (dry, rate, rate, { { 1, "stutter", 0, 4000 } }, 120.0).getMagnitude (0, (int) rate), 0.0f));
+static void testReverse (double rate)
+{
+    const int second = (int) rate, word = second / 5;
+    juce::AudioBuffer<float> dry (2, second * 3);
+    dry.clear();
+    for (int c = 0; c < 2; ++c)
+        for (int i = 0; i < word; ++i)
+            dry.setSample (c, second * 2 + i, 0.5f * std::sin (0.07f * (float) i + 1.0f));
 
-    // Voce forte con regioni sovrapposte: la somma non supera il tetto e non dipende dall'ordine.
+    // 2 battiti a 120 BPM = 1 s di ingresso, tutto PRIMA dell'attacco.
+    auto r = makeRegion (1, "reverse", second * 2, second * 2 + word);
+    auto fx = renderEffects (dry, rate, rate, { r }, 120.0);
+    CHECK (fx.preRoll == 0);
+    CHECK (silent (fx.wet, 0, second));
+    CHECK (silent (fx.wet, second * 2, fx.wet.getNumSamples() - second * 2));
+    CHECK (fx.wet.getRMSLevel (0, second + second * 3 / 4, second / 4) > 2.0f * fx.wet.getRMSLevel (0, second, second / 4)); // cresce
+    CHECK (std::abs (fx.wet.getMagnitude (second, second) - 0.35f) < 0.02f); // 70% del picco della parola
+    const auto mixed = mixdown (dry, fx);
+    CHECK (juce::exactlyEqual (difference (mixed, second * 2, dry, second * 2, word), 0.0f)); // transiente fermo
+    CHECK (largestStep (fx.wet) < 0.1f);
+
+    // Parola a inizio file: serve un anticipo, la voce resta allineata a preRoll.
+    juce::AudioBuffer<float> early (2, second);
+    for (int c = 0; c < 2; ++c)
+        early.copyFrom (c, 0, dry, c, second * 2, second);
+    fx = renderEffects (early, rate, rate, { makeRegion (1, "reverse", 0, word) }, 120.0);
+    CHECK (fx.preRoll == second);
+    CHECK (fx.wet.getNumSamples() == second * 2);
+    CHECK (fx.wet.getMagnitude (0, second) > 0.1f);
+    CHECK (juce::exactlyEqual (difference (mixdown (early, fx), second, early, 0, word), 0.0f));
+}
+
+static void testStutter (double rate)
+{
+    const int second = (int) rate, step = second / 4; // 1/8 a 120 BPM
+    juce::AudioBuffer<float> dry (1, second * 3);
+    for (int i = 0; i < dry.getNumSamples(); ++i)
+        dry.setSample (0, i, 0.4f * (float) std::sin (0.02 * i + 4.0e-7 * (double) i * i));
+
+    const auto r = makeRegion (1, "stutter", second, second * 2);
+    const auto out = bounce (dry, rate, { r }, 120.0);
+    CHECK (out.getNumSamples() == dry.getNumSamples());
+    CHECK (juce::exactlyEqual (difference (out, 0, dry, 0, second), 0.0f));
+    CHECK (juce::exactlyEqual (difference (out, second * 2, dry, second * 2, second), 0.0f));
+    CHECK (difference (out, second + step, out, second + 2 * step, step) < 1.0e-6f); // si ripete
+    CHECK (difference (out, second + step, dry, second + step, step) > 0.2f);        // e sostituisce la voce
+    CHECK (largestStep (out) < largestStep (dry) * 1.2f);                            // senza click
+    const float ratio = out.getRMSLevel (0, second, second) / dry.getRMSLevel (0, second, second);
+    CHECK (ratio > 0.9f && ratio < 1.1f); // volume compensato
+
+    auto off = r;
+    off.mix = 0.0f;
+    CHECK (juce::exactlyEqual (difference (bounce (dry, rate, { off }, 120.0), 0, dry, 0, dry.getNumSamples()), 0.0f));
+    for (int division = 0; division < 4; ++division)
+    {
+        auto d = r;
+        d.division = division;
+        CHECK (largestStep (bounce (dry, rate, { d }, 173.0)) < largestStep (dry) * 1.2f);
+    }
+}
+
+// Voce forte con effetti sovrapposti: niente clipping, risultato indipendente dall'ordine.
+static void testOverlap (double rate)
+{
     auto loud = syllables ((int) rate * 3, rate);
     loud.applyGain (0.95f / loud.getMagnitude (0, loud.getNumSamples()));
-    const Region a { 1, "throw", 0, (juce::int64) rate * 2, 1.0f, 0.85f, 4 };
-    const Region b { 2, "throw", (juce::int64) rate / 2, (juce::int64) rate * 3, 1.0f, 0.85f, 3 };
-    auto first = renderWet (loud, rate, rate, { a, b }, 140.0);
-    const auto second = renderWet (loud, rate, rate, { b, a }, 140.0);
-    CHECK (first.getNumSamples() == second.getNumSamples());
-    CHECK (juce::exactlyEqual (difference (first, 0, second, 0, first.getNumSamples()), 0.0f));
-    for (int c = 0; c < 2; ++c)
-        first.addFrom (c, 0, loud, c, 0, loud.getNumSamples());
-    CHECK (first.getMagnitude (0, first.getNumSamples()) <= 0.9891f);
-    CHECK (largestStep (first) < 0.3f);
+    const auto second = (juce::int64) rate;
+    const std::vector<Region> a { { 1, "throw", 0, second * 2, 1.0f, 0.85f, 4 },
+                                  { 2, "throw", second / 2, second * 3, 1.0f, 0.85f, 3 },
+                                  { 3, "stutter", second / 2, second * 2, 1.0f, 0.0f, 2 },
+                                  { 4, "reverse", second, second * 2, 1.0f, 0.0f, 0 },
+                                  { 5, "stutter", second, second * 3, 0.5f, 0.0f, 3 } };
+    const std::vector<Region> b (a.rbegin(), a.rend());
+    const auto x = bounce (loud, rate, a, 140.0), y = bounce (loud, rate, b, 140.0);
+    CHECK (x.getNumSamples() == y.getNumSamples());
+    CHECK (juce::exactlyEqual (difference (x, 0, y, 0, x.getNumSamples()), 0.0f));
+    CHECK (x.getMagnitude (0, x.getNumSamples()) <= 0.9891f);
+    CHECK (largestStep (x) < 0.3f);
 }
 
 int main (int argc, char** argv)
@@ -135,8 +210,13 @@ int main (int argc, char** argv)
     CHECK (dir.createDirectory().wasOk());
 
     const double rate = 48000.0;
-    testEngine (rate);
-    testEngine (44100.0);
+    for (double r : { 44100.0, 48000.0 })
+    {
+        testThrow (r);
+        testReverse (r);
+        testStutter (r);
+        testOverlap (r);
+    }
     const auto source = syllables (192000, rate);
     const auto wav = writeWav (dir.getChildFile (juce::String::fromUTF8 ("voce perch\xc3\xa9.wav")), source, rate);
 
@@ -267,7 +347,8 @@ int main (int argc, char** argv)
     {
         host.playing = false;
         p.setStartBar (1);
-        const std::vector<Region> regions { { 1, "throw", 150000, 192000, 0.8f, 0.6f, 1 } };
+        const std::vector<Region> regions { { 1, "throw", 150000, 192000, 0.8f, 0.6f, 1 },
+                                            makeRegion (2, "stutter", 96000, 120000) };
         p.setRegions (regions);
         for (double bpm : { 120.0, 90.0 })
         {
@@ -275,9 +356,7 @@ int main (int argc, char** argv)
             host.bpm = bpm;
             run (p, host, 1024, 512);
             p.updateForTempo();
-            auto expected = renderWet (source, rate, rate, regions, bpm);
-            for (int c = 0; c < 2; ++c)
-                expected.addFrom (c, 0, source, c, 0, source.getNumSamples());
+            const auto expected = bounce (source, rate, regions, bpm);
             CHECK (expected.getNumSamples() > source.getNumSamples() + 48000);
             CHECK (p.getTailLengthSeconds() > 1.0);
             host.playing = true;
@@ -299,13 +378,42 @@ int main (int argc, char** argv)
         other.prepareToPlay (rate, 512);
         other.setStateInformation (saved.getData(), (int) saved.getSize());
         const auto r = other.getRegions();
-        CHECK (r.size() == 1 && juce::exactlyEqual (r[0].mix, 0.8f) && juce::exactlyEqual (r[0].feedback, 0.6f) && r[0].division == 1);
+        CHECK (r.size() == 2 && juce::exactlyEqual (r[0].mix, 0.8f) && juce::exactlyEqual (r[0].feedback, 0.6f) && r[0].division == 1);
         CHECK (other.getRendered()->audio.getNumSamples() == p.getRendered()->audio.getNumSamples());
         host.playing = false;
         host.bpm = 120.0;
         run (p, host, 1024, 512);
         p.updateForTempo();
     }
+    // Reverse sulla prima parola: l'anticipo si sente in FL (da battuta 2) e col play interno.
+    {
+        const std::vector<Region> regions { makeRegion (1, "reverse", 0, 9600) };
+        p.setRegions (regions);
+        const auto expected = bounce (source, rate, regions, 120.0);
+        const int preRoll = 48000, offset = 96000;
+        CHECK (std::abs (p.getCutPreRollSeconds() - 1.0) < 1.0e-9);
+        p.setStartBar (2);
+        CHECK (juce::exactlyEqual (p.getCutPreRollSeconds(), 0.0));
+        host.playing = true;
+        host.time = 0;
+        const auto played = run (p, host, offset + 20000, 512);
+        CHECK (silent (played, 0, offset - preRoll));
+        CHECK (played.getMagnitude (offset - preRoll, preRoll) > 0.1f);
+        CHECK (juce::exactlyEqual (difference (played, offset - preRoll + 512, expected, 512, preRoll + 19000), 0.0f));
+        host.playing = false;
+        run (p, host, 1024, 512);
+        p.setStartBar (1);
+        p.seek (0);
+        p.toggleLocalPlay();
+        const auto local = run (p, host, preRoll + 9600, 512);
+        CHECK (juce::exactlyEqual (difference (local, 512, expected, 512, preRoll + 8000), 0.0f));
+        p.toggleLocalPlay();
+        run (p, host, 1024, 512);
+        p.seek (0);
+        run (p, host, 512, 512);
+        p.setRegions ({});
+    }
+
     p.setRegions ({ { 1, "throw", 24000, 36000 }, { 2, "reverse", 72000, 100800 }, { 3, "stutter", 120000, 158400 } });
     p.setStartBar (5);
 
