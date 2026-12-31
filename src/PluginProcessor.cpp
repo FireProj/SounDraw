@@ -1,11 +1,13 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "Engine.h"
 
 SounDrawProcessor::SounDrawProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput ("Input", juce::AudioChannelSet::stereo(), true)
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
 {
+    startTimerHz (10);
 }
 
 bool SounDrawProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -26,7 +28,7 @@ void SounDrawProcessor::prepareToPlay (double sampleRate, int)
     if (v != nullptr && ! juce::exactlyEqual (v->rate, sampleRate))
     {
         localPosition = (juce::int64) ((double) localPosition * sampleRate / v->rate);
-        publish (Voice::resample (*v, sampleRate));
+        rebuild (Voice::resample (*v, sampleRate));
     }
 }
 
@@ -36,12 +38,14 @@ void SounDrawProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     for (int c = getTotalNumInputChannels(); c < buffer.getNumChannels(); ++c)
         buffer.clear (c, 0, buffer.getNumSamples());
 
-    const Voice* v = nullptr;
+    // Hazard pointer: "held" protegge l'audio del blocco precedente, "acquiring" il nuovo.
+    const auto* previous = held.load();
+    const Rendered* now = nullptr;
     do
     {
-        v = current.load();
-        inUse.store (v);
-    } while (v != current.load());
+        now = current.load();
+        acquiring.store (now);
+    } while (now != current.load());
 
     bool hostRunning = false;
     juce::int64 hostPosition = 0;
@@ -49,7 +53,8 @@ void SounDrawProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         if (const auto info = head->getPosition())
         {
             if (const auto b = info->getBpm())
-                bpm = *b > 0 ? *b : bpm;
+                if (*b > 0)
+                    hostBpm.store (*b);
             if (const auto s = info->getTimeSignature())
                 beatsPerBar = 4.0 * s->numerator / juce::jmax (1, s->denominator);
             if (const auto t = info->getTimeInSamples())
@@ -60,25 +65,27 @@ void SounDrawProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         }
     hostPlaying.store (hostRunning);
 
-    if (v != nullptr)
+    if (now != nullptr)
     {
+        const auto& v = *now->voice;
         const auto seekTo = seekTarget.exchange (-1);
         if (seekTo >= 0)
-            localPosition = (juce::int64) ((double) seekTo * v->rate / v->sourceRate);
+            localPosition = (juce::int64) ((double) seekTo * v.rate / v.sourceRate);
 
         // La voce parte dall'inizio della battuta scelta (BPM fisso).
-        const auto offset = (juce::int64) std::llround ((startBar.load() - 1) * beatsPerBar * 60.0 / bpm * v->rate);
+        const auto offset = (juce::int64) std::llround ((startBar.load() - 1) * beatsPerBar * 60.0 / hostBpm.load() * v.rate);
         if (hostRunning)
             localPlaying.store (false);
 
         const bool local = ! hostRunning && localPlaying.load();
         const auto position = hostRunning ? hostPosition - offset : localPosition;
-        player.process (buffer, v->audio, hostRunning || local, position);
+        player.process (buffer, now->audio, hostRunning || local, position,
+                        previous != nullptr && previous != now ? &previous->audio : nullptr);
 
         if (local)
         {
             localPosition += buffer.getNumSamples();
-            if (localPosition >= v->audio.getNumSamples())
+            if (localPosition >= now->audio.getNumSamples())
             {
                 localPosition = 0;
                 localPlaying.store (false);
@@ -86,30 +93,60 @@ void SounDrawProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         }
 
         const auto shown = hostRunning ? position : localPosition;
-        shownPosition.store ((juce::int64) ((double) shown * v->sourceRate / v->rate));
+        shownPosition.store ((juce::int64) ((double) shown * v.sourceRate / v.rate));
     }
 
-    inUse.store (nullptr);
+    held.store (now);
+    acquiring.store (nullptr);
 }
 
 //==============================================================================
-void SounDrawProcessor::publish (std::shared_ptr<const Voice> next)
+// Ricalcola l'audio da suonare. Mai dal thread audio.
+void SounDrawProcessor::rebuild (std::shared_ptr<const Voice> voice)
 {
     const juce::ScopedLock sl (lock);
+    renderedBpm = hostBpm.load();
+
+    std::shared_ptr<Rendered> next;
+    double tail = 0.0;
     if (voice != nullptr)
-        retired.push_back (voice);
-    voice = std::move (next);
-    current.store (voice.get());
+    {
+        next = std::make_shared<Rendered>();
+        next->voice = voice;
+        next->audio = renderWet (voice->audio, voice->rate, voice->sourceRate, regions, renderedBpm);
+        for (int c = 0; c < next->audio.getNumChannels(); ++c)
+            next->audio.addFrom (c, 0, voice->audio, c, 0, voice->audio.getNumSamples());
+        tail = (next->audio.getNumSamples() - voice->audio.getNumSamples()) / voice->rate;
+    }
+    tailSeconds.store (tail);
+
+    if (rendered != nullptr)
+        retired.push_back (rendered);
+    rendered = std::move (next);
+    current.store (rendered.get());
     freeRetired();
 }
 
-// Libera le voci vecchie che il thread audio non sta leggendo.
+// Libera l'audio vecchio che il thread audio non sta leggendo.
 void SounDrawProcessor::freeRetired()
 {
-    const auto* busy = inUse.load();
+    // L'ordine conta: prima "acquiring", poi "held".
+    const auto* a = acquiring.load();
+    const auto* b = held.load();
     retired.erase (std::remove_if (retired.begin(), retired.end(),
-                                   [busy] (const auto& v) { return v.get() != busy; }),
+                                   [a, b] (const auto& r) { return r.get() != a && r.get() != b; }),
                    retired.end());
+}
+
+void SounDrawProcessor::updateForTempo()
+{
+    {
+        const juce::ScopedLock sl (lock);
+        if (juce::exactlyEqual (renderedBpm, hostBpm.load()))
+            return;
+        rebuild (getVoice());
+    }
+    sendChangeMessage();
 }
 
 bool SounDrawProcessor::loadVoice (const juce::File& file)
@@ -122,7 +159,7 @@ bool SounDrawProcessor::loadVoice (const juce::File& file)
         const juce::ScopedLock sl (lock);
         // Le regioni appartengono alla voce precedente. Se invece il file risultava
         // mancante e lo si sta ricollegando, restano (quelle che ci stanno).
-        if (voice != nullptr && file != voiceFile)
+        if (rendered != nullptr && file != voiceFile)
             regions.clear();
         const auto length = (juce::int64) loaded->source.getNumSamples();
         for (auto& r : regions)
@@ -135,7 +172,7 @@ bool SounDrawProcessor::loadVoice (const juce::File& file)
     localPlaying.store (false);
     seekTarget.store (0);
     shownPosition.store (0);
-    publish (std::move (loaded));
+    rebuild (std::move (loaded));
     markDirty();
     return true;
 }
@@ -149,7 +186,13 @@ double SounDrawProcessor::getHostRate() const
 std::shared_ptr<const Voice> SounDrawProcessor::getVoice() const
 {
     const juce::ScopedLock sl (lock);
-    return voice;
+    return rendered != nullptr ? rendered->voice : nullptr;
+}
+
+std::shared_ptr<const Rendered> SounDrawProcessor::getRendered() const
+{
+    const juce::ScopedLock sl (lock);
+    return rendered;
 }
 
 juce::File SounDrawProcessor::getVoiceFile() const
@@ -169,6 +212,7 @@ void SounDrawProcessor::setRegions (std::vector<Region> next)
     {
         const juce::ScopedLock sl (lock);
         regions = std::move (next);
+        rebuild (getVoice());
     }
     markDirty();
 }
@@ -198,6 +242,7 @@ void SounDrawProcessor::getStateInformation (juce::MemoryBlock& data)
     juce::XmlElement xml ("SounDraw");
     xml.setAttribute ("version", 1);
     xml.setAttribute ("startBar", startBar.load());
+    xml.setAttribute ("bpm", hostBpm.load());
     {
         const juce::ScopedLock sl (lock);
         xml.setAttribute ("file", voiceFile.getFullPathName());
@@ -208,6 +253,9 @@ void SounDrawProcessor::getStateInformation (juce::MemoryBlock& data)
             e->setAttribute ("effect", r.effectType);
             e->setAttribute ("start", juce::String (r.start));
             e->setAttribute ("end", juce::String (r.end));
+            e->setAttribute ("mix", r.mix);
+            e->setAttribute ("feedback", r.feedback);
+            e->setAttribute ("division", r.division);
         }
     }
     copyXmlToBinary (xml, data);
@@ -222,9 +270,13 @@ void SounDrawProcessor::setStateInformation (const void* data, int size)
     std::vector<Region> restored;
     for (const auto* e : xml->getChildWithTagNameIterator ("region"))
     {
-        const Region r { e->getIntAttribute ("id"), e->getStringAttribute ("effect"),
-                         e->getStringAttribute ("start").getLargeIntValue(),
-                         e->getStringAttribute ("end").getLargeIntValue() };
+        const Region defaults;
+        const auto r = sanitised ({ e->getIntAttribute ("id"), e->getStringAttribute ("effect"),
+                                    e->getStringAttribute ("start").getLargeIntValue(),
+                                    e->getStringAttribute ("end").getLargeIntValue(),
+                                    (float) e->getDoubleAttribute ("mix", defaults.mix),
+                                    (float) e->getDoubleAttribute ("feedback", defaults.feedback),
+                                    e->getIntAttribute ("division", defaults.division) });
         if (effectTypes.contains (r.effectType) && r.start >= 0 && r.end > r.start)
             restored.push_back (r);
     }
@@ -242,7 +294,9 @@ void SounDrawProcessor::setStateInformation (const void* data, int size)
     localPlaying.store (false);
     seekTarget.store (0);
     shownPosition.store (0);
-    publish (std::move (loaded));
+    // Il BPM salvato permette di calcolare le code prima che FL suoni.
+    hostBpm.store (juce::jlimit (20.0, 999.0, xml->getDoubleAttribute ("bpm", 120.0)));
+    rebuild (std::move (loaded));
     sendChangeMessage();
 }
 

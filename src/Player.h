@@ -10,14 +10,17 @@ public:
     void reset() { playing = false; fadeIn = fadeOut = 0; }
 
     // position: campione della voce corrispondente all'inizio del blocco (anche negativo).
+    // previous: audio sostituito proprio ora (o nullptr); si incrocia col nuovo.
     void process (juce::AudioBuffer<float>& out, const juce::AudioBuffer<float>& voice,
-                  bool shouldPlay, juce::int64 position)
+                  bool shouldPlay, juce::int64 position, const juce::AudioBuffer<float>* previous = nullptr)
     {
         // FL puo' oscillare di un campione: non e' un salto.
         const bool contiguous = playing && shouldPlay && std::abs (position - next) <= 2;
         if (contiguous)
             position = next;
         else
+            previous = nullptr; // si incrocia solo se si stava gia' suonando
+        if (! contiguous)
         {
             if (playing) { tail = next; fadeOut = fadeLength; }
             // Partendo dall'inizio la voce non va attenuata: il primo transiente resta intero.
@@ -29,7 +32,11 @@ public:
             if (shouldPlay)
             {
                 const float gain = fadeIn > 0 ? 1.0f - (float) fadeIn-- / (float) fadeLength : 1.0f;
-                add (out, i, voice, position + i, gain);
+                const int crossfade = juce::jmin (fadeLength, out.getNumSamples());
+                const float mix = previous != nullptr && i < crossfade ? (float) i / (float) crossfade : 1.0f;
+                add (out, i, voice, position + i, gain * mix);
+                if (mix < 1.0f)
+                    add (out, i, *previous, position + i, gain * (1.0f - mix));
             }
             if (fadeOut > 0)
                 add (out, i, voice, tail++, (float) fadeOut-- / (float) fadeLength);

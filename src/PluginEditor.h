@@ -21,11 +21,15 @@ private:
     void timerCallback() override;
     void chooseFile();
     void load (const juce::File&);
+    void showSelected();
 
     SounDrawProcessor& processor;
     juce::TextButton openButton { "Carica voce" }, playButton { "Play" }, deleteButton { "Cancella" };
     juce::ComboBox effect;
     juce::Label barLabel { {}, "Inizio a battuta" }, bar, status;
+    juce::Label divisionLabel { {}, "Tempo eco" }, feedbackLabel { {}, "Ripetizioni" }, mixLabel { {}, "Volume eco" };
+    juce::ComboBox division;
+    juce::Slider feedback, mix;
     Waveform waveform;
     std::unique_ptr<juce::FileChooser> chooser;
 

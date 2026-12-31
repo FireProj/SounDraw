@@ -12,6 +12,9 @@ public:
     juce::String newEffect = effectTypes[0];
     void refresh();           // dopo un cambio di voce o regioni
     void deleteSelected();
+    const Region* getSelected() const;
+    void updateSelected (const std::function<void (Region&)>&);
+    std::function<void()> onSelectionChange;
 
     void paint (juce::Graphics&) override;
     void resized() override { refresh(); }
@@ -31,7 +34,7 @@ private:
     SounDrawProcessor& processor;
     std::shared_ptr<const Voice> voice;
     std::vector<Region> regions;
-    std::vector<juce::Range<float>> peaks;
+    std::vector<juce::Range<float>> peaks, wetPeaks;
     Drag drag = Drag::none;
     int selected = 0;
     juce::int64 anchor = 0;

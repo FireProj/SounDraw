@@ -7,26 +7,62 @@ static juce::Colour colourFor (const juce::String& effect)
     return juce::Colour (0xffd9605a);
 }
 
+// Minimo e massimo per colonna di (audio - minus) sui primi total campioni.
+static std::vector<juce::Range<float>> columns (const juce::AudioBuffer<float>& audio,
+                                                const juce::AudioBuffer<float>* minus, int total, int width)
+{
+    std::vector<juce::Range<float>> result;
+    for (int x = 0; x < width; ++x)
+    {
+        const int from = (int) ((juce::int64) total * x / width);
+        const int to = juce::jmin (total, juce::jmax (from + 1, (int) ((juce::int64) total * (x + 1) / width)));
+        juce::Range<float> range;
+        for (int c = 0; c < audio.getNumChannels(); ++c)
+            for (int i = from; i < to; ++i)
+                range = range.getUnionWith (audio.getSample (c, i) - (minus != nullptr ? minus->getSample (c, i) : 0.0f));
+        result.push_back (range);
+    }
+    return result;
+}
+
 void Waveform::refresh()
 {
-    voice = processor.getVoice();
+    const auto rendered = processor.getRendered();
+    voice = rendered != nullptr ? rendered->voice : nullptr;
     regions = processor.getRegions();
     peaks.clear();
-    if (voice != nullptr)
+    wetPeaks.clear();
+    if (rendered != nullptr)
     {
-        const auto& audio = voice->source;
-        const int width = juce::jmax (1, getWidth()), total = audio.getNumSamples();
-        for (int x = 0; x < width; ++x)
-        {
-            const int from = (int) ((juce::int64) total * x / width);
-            const int to = juce::jmax (from + 1, (int) ((juce::int64) total * (x + 1) / width));
-            auto range = audio.findMinMax (0, from, juce::jmin (to, total) - from);
-            if (audio.getNumChannels() > 1)
-                range = range.getUnionWith (audio.findMinMax (1, from, juce::jmin (to, total) - from));
-            peaks.push_back (range);
-        }
+        const auto& dry = voice->audio;
+        const int width = juce::jmax (1, getWidth());
+        peaks = columns (dry, nullptr, dry.getNumSamples(), width);
+        wetPeaks = columns (rendered->audio, &dry, dry.getNumSamples(), width);
     }
+    if (getSelected() == nullptr)
+        selected = 0;
+    if (onSelectionChange != nullptr)
+        onSelectionChange();
     repaint();
+}
+
+const Region* Waveform::getSelected() const
+{
+    for (const auto& r : regions)
+        if (r.id == selected)
+            return &r;
+    return nullptr;
+}
+
+void Waveform::updateSelected (const std::function<void (Region&)>& change)
+{
+    for (auto& r : regions)
+        if (r.id == selected)
+        {
+            change (r);
+            processor.setRegions (regions);
+            break;
+        }
 }
 
 juce::int64 Waveform::length() const { return voice != nullptr ? voice->source.getNumSamples() : 0; }
@@ -68,13 +104,19 @@ void Waveform::paint (juce::Graphics& g)
 
     const float middle = ruler + (float) (getHeight() - ruler) / 2.0f;
     const float scale = (float) (getHeight() - ruler) / 2.0f - 4.0f;
-    g.setColour (juce::Colour (0xffd0d0d0));
-    for (size_t x = 0; x < peaks.size(); ++x)
+    const auto draw = [&] (const std::vector<juce::Range<float>>& columnsToDraw, juce::Colour colour, float minimum)
     {
-        const float top = middle - juce::jlimit (-1.0f, 1.0f, peaks[x].getEnd()) * scale;
-        const float bottom = middle - juce::jlimit (-1.0f, 1.0f, peaks[x].getStart()) * scale;
-        g.drawVerticalLine ((int) x, top, juce::jmax (bottom, top + 1.0f));
-    }
+        g.setColour (colour);
+        for (size_t x = 0; x < columnsToDraw.size(); ++x)
+        {
+            const float top = middle - juce::jlimit (-1.0f, 1.0f, columnsToDraw[x].getEnd()) * scale;
+            const float bottom = middle - juce::jlimit (-1.0f, 1.0f, columnsToDraw[x].getStart()) * scale;
+            if (bottom - top >= minimum)
+                g.drawVerticalLine ((int) x, top, juce::jmax (bottom, top + 1.0f));
+        }
+    };
+    draw (peaks, juce::Colour (0xffd0d0d0), 0.0f);
+    draw (wetPeaks, juce::Colour (0xc0e8a33d), 1.0f); // eco degli effetti
 
     for (const auto& r : regions)
     {
@@ -125,6 +167,8 @@ void Waveform::mouseDown (const juce::MouseEvent& e)
              : std::abs ((float) e.x - toX (original.end)) <= edge ? Drag::right
                                                                    : Drag::move;
     }
+    if (onSelectionChange != nullptr)
+        onSelectionChange();
     repaint();
 }
 
@@ -187,5 +231,7 @@ void Waveform::deleteSelected()
                    regions.end());
     selected = 0;
     processor.setRegions (regions);
+    if (onSelectionChange != nullptr)
+        onSelectionChange();
     repaint();
 }

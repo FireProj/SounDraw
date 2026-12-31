@@ -7,10 +7,17 @@
 #include "Region.h"
 #include "Voice.h"
 
-// Fase 2: la voce caricata viene sommata all'ingresso, agganciata al transport.
-// Le regioni si disegnano e si salvano ma non cambiano ancora il suono.
+// La voce con gli effetti e' calcolata in anticipo (fuori dal thread audio) e
+// sommata all'ingresso, agganciata al transport.
+struct Rendered
+{
+    std::shared_ptr<const Voice> voice;
+    juce::AudioBuffer<float> audio; // voce + effetti, code comprese
+};
+
 class SounDrawProcessor final : public juce::AudioProcessor,
-                                public juce::ChangeBroadcaster
+                                public juce::ChangeBroadcaster,
+                                private juce::Timer
 {
 public:
     SounDrawProcessor();
@@ -27,7 +34,7 @@ public:
     const juce::String getName() const override { return JucePlugin_Name; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.0; }
+    double getTailLengthSeconds() const override { return tailSeconds.load(); }
 
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
@@ -41,6 +48,8 @@ public:
     // --- Editor (mai dal thread audio) ---
     bool loadVoice (const juce::File&);
     std::shared_ptr<const Voice> getVoice() const;
+    std::shared_ptr<const Rendered> getRendered() const;
+    void updateForTempo(); // ricalcola se il BPM di FL e' cambiato (lo fa il timer)
     juce::File getVoiceFile() const;
 
     std::vector<Region> getRegions() const;
@@ -56,29 +65,32 @@ public:
     juce::int64 getPlayPosition() const { return shownPosition.load(); } // campioni del file
 
 private:
+    void timerCallback() override { updateForTempo(); }
     double getHostRate() const;
-    void publish (std::shared_ptr<const Voice>);
+    void rebuild (std::shared_ptr<const Voice>);
     void freeRetired();
     void markDirty();
 
     juce::CriticalSection lock; // protegge il modello: il thread audio non lo usa mai
-    std::shared_ptr<const Voice> voice;
-    std::vector<std::shared_ptr<const Voice>> retired;
+    std::shared_ptr<const Rendered> rendered;
+    std::vector<std::shared_ptr<const Rendered>> retired;
     juce::File voiceFile;
     std::vector<Region> regions;
     double hostRate = 44100.0; // aggiornato da prepareToPlay
+    double renderedBpm = 120.0;
 
     // Passaggio lock-free verso l'audio (hazard pointer).
-    std::atomic<const Voice*> current { nullptr }, inUse { nullptr };
+    std::atomic<const Rendered*> current { nullptr }, held { nullptr }, acquiring { nullptr };
 
     std::atomic<bool> localPlaying { false }, hostPlaying { false };
     std::atomic<juce::int64> seekTarget { -1 }, shownPosition { 0 };
     std::atomic<int> startBar { 1 };
+    std::atomic<double> hostBpm { 120.0 }, tailSeconds { 0.0 };
 
     // Solo thread audio.
     Player player;
     juce::int64 localPosition = 0;
-    double bpm = 120.0, beatsPerBar = 4.0;
+    double beatsPerBar = 4.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SounDrawProcessor)
 };

@@ -23,9 +23,36 @@ SounDrawEditor::SounDrawEditor (SounDrawProcessor& p)
         bar.setText (juce::String (processor.getStartBar()), juce::dontSendNotification);
     };
 
+    for (auto* c : std::initializer_list<juce::Component*> { &divisionLabel, &division, &feedbackLabel, &feedback,
+                                                            &mixLabel, &mix })
+        addChildComponent (c);
+    division.addItemList (divisions, 1);
+    division.onChange = [this]
+    {
+        waveform.updateSelected ([this] (Region& r) { r.division = division.getSelectedItemIndex(); });
+    };
+    for (auto* slider : { &feedback, &mix })
+    {
+        slider->setSliderStyle (juce::Slider::LinearHorizontal);
+        slider->setTextBoxStyle (juce::Slider::TextBoxRight, false, 52, 22);
+        slider->setTextValueSuffix (" %");
+        slider->setChangeNotificationOnlyOnRelease (true);
+    }
+    feedback.setRange (0.0, 85.0, 1.0);
+    mix.setRange (0.0, 100.0, 1.0);
+    feedback.onValueChange = [this]
+    {
+        waveform.updateSelected ([this] (Region& r) { r.feedback = (float) feedback.getValue() / 100.0f; });
+    };
+    mix.onValueChange = [this]
+    {
+        waveform.updateSelected ([this] (Region& r) { r.mix = (float) mix.getValue() / 100.0f; });
+    };
+    waveform.onSelectionChange = [this] { showSelected(); };
+
     processor.addChangeListener (this);
     setWantsKeyboardFocus (true);
-    setSize (900, 380);
+    setSize (900, 420);
     changeListenerCallback (nullptr);
     startTimerHz (30);
 }
@@ -54,6 +81,15 @@ void SounDrawEditor::resized()
     bar.setBounds (top.removeFromRight (60));
     barLabel.setBounds (top.removeFromRight (120));
     status.setBounds (area.removeFromBottom (24));
+    auto parameters = area.removeFromBottom (28);
+    divisionLabel.setBounds (parameters.removeFromLeft (90));
+    division.setBounds (parameters.removeFromLeft (130));
+    parameters.removeFromLeft (16);
+    feedbackLabel.setBounds (parameters.removeFromLeft (95));
+    feedback.setBounds (parameters.removeFromLeft (200));
+    parameters.removeFromLeft (16);
+    mixLabel.setBounds (parameters.removeFromLeft (95));
+    mix.setBounds (parameters.removeFromLeft (200));
     area.removeFromTop (10);
     area.removeFromBottom (6);
     waveform.setBounds (area);
@@ -96,10 +132,25 @@ void SounDrawEditor::changeListenerCallback (juce::ChangeBroadcaster*)
     bar.setText (juce::String (processor.getStartBar()), juce::dontSendNotification);
     const auto file = processor.getVoiceFile();
     status.setText (processor.getVoice() != nullptr
-                        ? file.getFileName() + "  -  le regioni non cambiano ancora il suono (fase 3)"
+                        ? file.getFileName() + "  -  Reverse e Stutter arrivano nella fase 4"
                         : juce::String ("Nessuna voce caricata"),
                     juce::dontSendNotification);
     waveform.refresh();
+}
+
+// I controlli compaiono solo per una regione Throw selezionata.
+void SounDrawEditor::showSelected()
+{
+    const auto* r = waveform.getSelected();
+    const bool show = r != nullptr && r->effectType == "throw";
+    for (auto* c : std::initializer_list<juce::Component*> { &divisionLabel, &division, &feedbackLabel, &feedback,
+                                                            &mixLabel, &mix })
+        c->setVisible (show);
+    if (! show)
+        return;
+    division.setSelectedItemIndex (r->division, juce::dontSendNotification);
+    feedback.setValue (r->feedback * 100.0f, juce::dontSendNotification);
+    mix.setValue (r->mix * 100.0f, juce::dontSendNotification);
 }
 
 void SounDrawEditor::timerCallback()

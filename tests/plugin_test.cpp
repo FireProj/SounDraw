@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <memory>
 
+#include "Engine.h"
 #include "PluginEditor.h"
 
 static int failures = 0;
@@ -92,6 +93,40 @@ static juce::AudioBuffer<float> syllables (int length, double rate)
     return a;
 }
 
+static void testEngine (double rate)
+{
+    // Impulso: gli echi cadono esattamente a tempo (1/8 a 120 BPM = 0,25 s).
+    juce::AudioBuffer<float> dry (1, (int) rate);
+    dry.clear();
+    const int hit = 1000, delay = (int) (rate * 0.25);
+    dry.setSample (0, hit, 0.5f);
+    Region r { 1, "throw", 0, 4000, 1.0f, 0.5f, 3 };
+    auto wet = renderWet (dry, rate, rate, { r }, 120.0);
+    CHECK (juce::exactlyEqual (wet.getMagnitude (0, hit + delay), 0.0f));
+    CHECK (std::abs (wet.getSample (0, hit + delay) - 0.5f) < 1.0e-6f);
+    CHECK (wet.getMagnitude (hit + 2 * delay - 2, 400) > 0.05f);
+    CHECK (wet.getNumSamples() > (int) rate);                        // la coda va oltre la fine
+    CHECK (wet.getMagnitude (wet.getNumSamples() - 16, 16) < 0.001f); // e finisce in silenzio
+
+    // Fuori dalla regione niente eco; regioni non Throw per ora ignorate.
+    CHECK (juce::exactlyEqual (renderWet (dry, rate, rate, { { 1, "throw", 2000, 4000 } }, 120.0).getMagnitude (0, (int) rate), 0.0f));
+    CHECK (juce::exactlyEqual (renderWet (dry, rate, rate, { { 1, "stutter", 0, 4000 } }, 120.0).getMagnitude (0, (int) rate), 0.0f));
+
+    // Voce forte con regioni sovrapposte: la somma non supera il tetto e non dipende dall'ordine.
+    auto loud = syllables ((int) rate * 3, rate);
+    loud.applyGain (0.95f / loud.getMagnitude (0, loud.getNumSamples()));
+    const Region a { 1, "throw", 0, (juce::int64) rate * 2, 1.0f, 0.85f, 4 };
+    const Region b { 2, "throw", (juce::int64) rate / 2, (juce::int64) rate * 3, 1.0f, 0.85f, 3 };
+    auto first = renderWet (loud, rate, rate, { a, b }, 140.0);
+    const auto second = renderWet (loud, rate, rate, { b, a }, 140.0);
+    CHECK (first.getNumSamples() == second.getNumSamples());
+    CHECK (juce::exactlyEqual (difference (first, 0, second, 0, first.getNumSamples()), 0.0f));
+    for (int c = 0; c < 2; ++c)
+        first.addFrom (c, 0, loud, c, 0, loud.getNumSamples());
+    CHECK (first.getMagnitude (0, first.getNumSamples()) <= 0.9891f);
+    CHECK (largestStep (first) < 0.3f);
+}
+
 int main (int argc, char** argv)
 {
     const juce::ScopedJuceInitialiser_GUI gui;
@@ -100,6 +135,8 @@ int main (int argc, char** argv)
     CHECK (dir.createDirectory().wasOk());
 
     const double rate = 48000.0;
+    testEngine (rate);
+    testEngine (44100.0);
     const auto source = syllables (192000, rate);
     const auto wav = writeWav (dir.getChildFile (juce::String::fromUTF8 ("voce perch\xc3\xa9.wav")), source, rate);
 
@@ -205,7 +242,7 @@ int main (int argc, char** argv)
     }
 
     // Stato: regioni, file e battuta tornano in una nuova istanza; le istanze sono indipendenti.
-    p.setRegions ({ { 1, "throw", 14400, 24000 }, { 2, "reverse", 72000, 100800 }, { 3, "stutter", 120000, 158400 } });
+    p.setRegions ({ { 1, "throw", 24000, 36000 }, { 2, "reverse", 72000, 100800 }, { 3, "stutter", 120000, 158400 } });
     p.setStartBar (5);
     juce::MemoryBlock state;
     p.getStateInformation (state);
@@ -223,8 +260,54 @@ int main (int argc, char** argv)
         // Cambio di sample rate: la voce si adegua, le regioni non si spostano.
         other.prepareToPlay (96000.0, 512);
         CHECK (other.getVoice()->audio.getNumSamples() == 384000);
-        CHECK (other.getRegions()[0].start == 14400);
+        CHECK (other.getRegions()[0].start == 24000);
     }
+
+    // Il plugin suona esattamente dry + wet del motore, code comprese, e segue il BPM.
+    {
+        host.playing = false;
+        p.setStartBar (1);
+        const std::vector<Region> regions { { 1, "throw", 150000, 192000, 0.8f, 0.6f, 1 } };
+        p.setRegions (regions);
+        for (double bpm : { 120.0, 90.0 })
+        {
+            host.playing = false;
+            host.bpm = bpm;
+            run (p, host, 1024, 512);
+            p.updateForTempo();
+            auto expected = renderWet (source, rate, rate, regions, bpm);
+            for (int c = 0; c < 2; ++c)
+                expected.addFrom (c, 0, source, c, 0, source.getNumSamples());
+            CHECK (expected.getNumSamples() > source.getNumSamples() + 48000);
+            CHECK (p.getTailLengthSeconds() > 1.0);
+            host.playing = true;
+            host.time = 0;
+            const auto played = run (p, host, expected.getNumSamples(), 512);
+            CHECK (juce::exactlyEqual (difference (played, 0, expected, 0, expected.getNumSamples()), 0.0f));
+        }
+
+        // Modifica durante il play: passaggio incrociato, nessun click.
+        host.time = 180000;
+        auto before = run (p, host, 4096, 512);
+        p.setRegions ({});
+        auto after = run (p, host, 4096, 512);
+        CHECK (std::abs (after.getSample (0, 0) - before.getSample (0, 4095)) < 0.2f);
+        p.setRegions (regions);
+        juce::MemoryBlock saved;
+        p.getStateInformation (saved);
+        SounDrawProcessor other;
+        other.prepareToPlay (rate, 512);
+        other.setStateInformation (saved.getData(), (int) saved.getSize());
+        const auto r = other.getRegions();
+        CHECK (r.size() == 1 && juce::exactlyEqual (r[0].mix, 0.8f) && juce::exactlyEqual (r[0].feedback, 0.6f) && r[0].division == 1);
+        CHECK (other.getRendered()->audio.getNumSamples() == p.getRendered()->audio.getNumSamples());
+        host.playing = false;
+        host.bpm = 120.0;
+        run (p, host, 1024, 512);
+        p.updateForTempo();
+    }
+    p.setRegions ({ { 1, "throw", 24000, 36000 }, { 2, "reverse", 72000, 100800 }, { 3, "stutter", 120000, 158400 } });
+    p.setStartBar (5);
 
     // File sparito: le regioni non si perdono.
     CHECK (wav.moveFileTo (dir.getChildFile ("spostata.wav")));
@@ -279,6 +362,9 @@ int main (int argc, char** argv)
 
         if (argc > 1)
         {
+            // Seleziona il Throw per mostrare eco e controlli.
+            wave->mouseDown (event (w * 15 / 100, w * 15 / 100));
+            wave->mouseUp (event (w * 15 / 100, w * 15 / 100));
             p.seek (60000);
             const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
             juce::FileOutputStream stream (juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]));

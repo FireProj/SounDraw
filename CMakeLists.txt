@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SounDraw VERSION 0.2.0 LANGUAGES C CXX)
+project(SounDraw VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,6 +14,7 @@ FetchContent_Declare(JUCE
 FetchContent_MakeAvailable(JUCE)
 
 set(SOURCES
+  src/Engine.cpp
   src/PluginProcessor.cpp
   src/PluginEditor.cpp
   src/Voice.cpp
@@ -39,6 +40,16 @@ target_compile_definitions(SounDraw PUBLIC
 target_link_libraries(SounDraw
   PRIVATE ${MODULES}
   PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+
+# Render offline da riga di comando, stesso motore del plugin.
+juce_add_console_app(soundraw-cli)
+target_sources(soundraw-cli PRIVATE cli/main.cpp src/Engine.cpp src/Voice.cpp)
+target_include_directories(soundraw-cli PRIVATE src)
+target_compile_definitions(soundraw-cli PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+target_link_libraries(soundraw-cli PRIVATE
+  juce::juce_audio_formats
+  juce::juce_recommended_config_flags
+  juce::juce_recommended_warning_flags)
 
 # Il test compila gli stessi sorgenti del plugin, senza bisogno di un host.
 enable_testing()
