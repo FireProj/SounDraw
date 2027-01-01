@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "Wav.h"
 
 SounDrawProcessor::SounDrawProcessor()
     : AudioProcessor (BusesProperties()
@@ -150,6 +151,40 @@ double SounDrawProcessor::getCutPreRollSeconds() const
         return 0.0;
     const double offset = (startBar.load() - 1) * hostBeatsPerBar.load() * 60.0 / hostBpm.load();
     return juce::jmax (0.0, r->effects.preRoll / r->voice->rate - offset);
+}
+
+Export SounDrawProcessor::exportAudio (bool wetOnly, const juce::File& folder)
+{
+    updateForTempo();
+    const auto r = getRendered();
+    if (r == nullptr || folder.createDirectory().failed())
+        return {};
+
+    // Stessi arrotondamenti del play: la clip combacia col plugin al campione.
+    const double rate = r->voice->rate, barLength = hostBeatsPerBar.load() * 60.0 / hostBpm.load() * rate;
+    const auto barStart = [barLength] (int bar) { return (juce::int64) std::llround ((bar - 1) * barLength); };
+    const int preRoll = r->effects.preRoll, voiceStart = startBar.load();
+    const int leadBars = (int) std::ceil (preRoll / barLength - 1.0e-9);
+
+    Export result;
+    result.bar = juce::jmax (1, voiceStart - leadBars);
+    result.voiceBar = juce::jmax (voiceStart, result.bar + leadBars);
+    const int padding = (int) (barStart (result.voiceBar) - barStart (result.bar) - preRoll);
+
+    const auto& source = wetOnly ? r->effects.wet : r->audio;
+    juce::AudioBuffer<float> out (source.getNumChannels(), padding + source.getNumSamples());
+    out.clear();
+    for (int c = 0; c < out.getNumChannels(); ++c)
+        out.copyFrom (c, padding, source, c, 0, source.getNumSamples());
+
+    const auto name = juce::File::createLegalFileName (getVoiceFile().getFileNameWithoutExtension()
+                                                       + (wetOnly ? " effetti" : " bounce")
+                                                       + " battuta " + juce::String (result.bar));
+    // Mai sovrascrivere: la playlist di FL punta ai file gia' esportati.
+    const auto file = folder.getChildFile (name + ".wav").getNonexistentSibling();
+    if (writeWav (file, out, rate))
+        result.file = file;
+    return result;
 }
 
 void SounDrawProcessor::updateForTempo()

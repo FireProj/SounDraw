@@ -21,6 +21,16 @@ Plugin VST3 per FL Studio: effetti vocali su regioni disegnate. Windows prima, M
    - Tasto destro, **Cancella** o Canc per eliminarla.
    - Shift + trascina per disegnare sopra un'altra regione.
 
+### Esportare
+
+Trascina **Trascina Bounce** (voce + effetti) o **Trascina Effetti** (solo effetti) nella playlist.
+La finestra indica a quale battuta mettere la clip; poi **disattiva SounDraw**, altrimenti senti doppio.
+Un clic, invece del trascinamento, salva il file e lo mostra. I file restano in `Documenti\SounDraw`
+(WAV 32 bit float): non cancellarli finché il progetto li usa.
+
+Con **Trascina Effetti** lascia suonare anche la voce originale. Con gli Stutter, che sostituiscono la voce,
+taglia l'originale in quei punti oppure usa il Bounce.
+
 La voce si somma all'audio in ingresso. Il progetto salva regioni e percorso del file, non l'audio:
 se sposti il file, ricaricalo e le regioni restano.
 
@@ -42,8 +52,8 @@ Un Reverse su una parola all'inizio del file comincia prima della voce: in FL si
 - [x] 1. Plugin vuoto e build Windows
 - [x] 2. Caricamento voce, waveform, play sincronizzato, regioni, salvataggio
 - [x] 3. Motore regioni, Throw, code, CLI offline
-- [ ] 4. Reverse con pre-roll, Stutter (da provare)
-- [ ] 5. Export wet e bounce, trascinamento in playlist (fine V1)
+- [x] 4. Reverse con pre-roll, Stutter
+- [ ] 5. Export wet e bounce, trascinamento in playlist, fine V1 (da provare)
 - [ ] 6. Curve, duplica, CLEAR, bypass, snap, loop, traccia beat
 - [ ] 7. Tape, Phone
 - [ ] 8. Demon, Doubler

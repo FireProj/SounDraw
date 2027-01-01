@@ -1,10 +1,12 @@
 // Test del plugin senza host. Con un percorso come argomento salva anche lo screenshot.
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <memory>
 
 #include "Engine.h"
 #include "PluginEditor.h"
+#include "Wav.h"
 
 static int failures = 0;
 #define CHECK(x) do { if (! (x)) { std::printf ("FALLITO riga %d: %s\n", __LINE__, #x); ++failures; } } while (false)
@@ -26,18 +28,23 @@ struct Host final : juce::AudioPlayHead
     }
 };
 
-static juce::File writeWav (const juce::File& file, const juce::AudioBuffer<float>& audio, double rate)
+static juce::File saveWav (const juce::File& file, const juce::AudioBuffer<float>& audio, double rate)
 {
-    file.deleteFile();
-    std::unique_ptr<juce::OutputStream> stream = file.createOutputStream();
-    const auto writer = juce::WavAudioFormat().createWriterFor (
-        stream, juce::AudioFormatWriterOptions()
-                    .withSampleRate (rate)
-                    .withNumChannels (audio.getNumChannels())
-                    .withBitsPerSample (32)
-                    .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
-    CHECK (writer != nullptr && writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples()));
+    CHECK (writeWav (file, audio, rate));
     return file;
+}
+
+static juce::AudioBuffer<float> readWav (const juce::File& file)
+{
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    const std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+    CHECK (reader != nullptr);
+    if (reader == nullptr)
+        return {};
+    juce::AudioBuffer<float> audio ((int) reader->numChannels, (int) reader->lengthInSamples);
+    CHECK (reader->read (&audio, 0, audio.getNumSamples(), 0, true, true));
+    return audio;
 }
 
 // Suona `length` campioni a blocchi; l'ingresso e' silenzio.
@@ -218,7 +225,7 @@ int main (int argc, char** argv)
         testOverlap (r);
     }
     const auto source = syllables (192000, rate);
-    const auto wav = writeWav (dir.getChildFile (juce::String::fromUTF8 ("voce perch\xc3\xa9.wav")), source, rate);
+    const auto wav = saveWav (dir.getChildFile (juce::String::fromUTF8 ("voce perch\xc3\xa9.wav")), source, rate);
 
     SounDrawProcessor p;
     Host host;
@@ -312,7 +319,7 @@ int main (int argc, char** argv)
         juce::AudioBuffer<float> impulse (1, 44100);
         impulse.clear();
         impulse.setSample (0, 22050, 1.0f);
-        const auto v = Voice::load (writeWav (dir.getChildFile ("imp.wav"), impulse, 44100.0), rate);
+        const auto v = Voice::load (saveWav (dir.getChildFile ("imp.wav"), impulse, 44100.0), rate);
         CHECK (v != nullptr && v->audio.getNumSamples() == 48000);
         int peak = 0;
         for (int i = 1; v != nullptr && i < v->audio.getNumSamples(); ++i)
@@ -414,6 +421,50 @@ int main (int argc, char** argv)
         p.setRegions ({});
     }
 
+    // Export: la clip messa alla battuta indicata suona identica al plugin.
+    {
+        const std::vector<Region> regions { makeRegion (1, "reverse", 0, 9600),
+                                            { 2, "throw", 168000, 192000, 0.8f, 0.6f, 1 } };
+        p.setRegions (regions);
+        const auto exportDir = dir.getChildFile ("export");
+        const int bar = 96000, preRoll = 48000;
+
+        // { battuta della voce, battuta della clip, battuta effettiva della voce }
+        for (const auto& c : { std::array<int, 3> { 3, 2, 3 }, std::array<int, 3> { 1, 1, 2 } })
+        {
+            p.setStartBar (c[0]);
+            const auto result = p.exportAudio (false, exportDir);
+            CHECK (result.bar == c[1] && result.voiceBar == c[2]);
+            const auto clip = readWav (result.file);
+            const int clipStart = (result.bar - 1) * bar;
+            const int padding = (result.voiceBar - result.bar) * bar - preRoll;
+            CHECK (clip.getNumSamples() == padding + p.getRendered()->audio.getNumSamples());
+
+            p.setStartBar (result.voiceBar);
+            host.playing = false;
+            run (p, host, 1024, 512);
+            host.playing = true;
+            host.time = clipStart;
+            const auto played = run (p, host, clip.getNumSamples(), 512);
+            CHECK (juce::exactlyEqual (difference (played, 512, clip, 512, clip.getNumSamples() - 512), 0.0f));
+            host.playing = false;
+            run (p, host, 1024, 512);
+
+            // Solo effetti + voce originale = bounce (senza Stutter).
+            p.setStartBar (c[0]);
+            const auto wetResult = p.exportAudio (true, exportDir);
+            auto sum = readWav (wetResult.file);
+            CHECK (sum.getNumSamples() == clip.getNumSamples());
+            for (int ch = 0; ch < 2; ++ch)
+                sum.addFrom (ch, padding + preRoll, source, ch, 0, source.getNumSamples());
+            CHECK (difference (sum, 0, clip, 0, clip.getNumSamples()) < 1.0e-6f);
+
+            // Un secondo export non sovrascrive il primo.
+            const auto again = p.exportAudio (false, exportDir);
+            CHECK (again.file != result.file && result.file.existsAsFile() && again.file.existsAsFile());
+        }
+        CHECK (SounDrawProcessor().exportAudio (false, exportDir).file == juce::File());
+    }
     p.setRegions ({ { 1, "throw", 24000, 36000 }, { 2, "reverse", 72000, 100800 }, { 3, "stutter", 120000, 158400 } });
     p.setStartBar (5);
 

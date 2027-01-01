@@ -4,9 +4,12 @@ SounDrawEditor::SounDrawEditor (SounDrawProcessor& p)
     : AudioProcessorEditor (p), processor (p), waveform (p)
 {
     for (auto* c : std::initializer_list<juce::Component*> { &openButton, &playButton, &effect, &deleteButton,
-                                                            &barLabel, &bar, &waveform, &status })
+                                                            &barLabel, &bar, &waveform, &status,
+                                                            &bounceButton, &wetButton })
         addAndMakeVisible (c);
 
+    bounceButton.create = [this] { return exportFile (false); };
+    wetButton.create = [this] { return exportFile (true); };
     openButton.onClick = [this] { chooseFile(); };
     playButton.onClick = [this] { processor.toggleLocalPlay(); };
     deleteButton.onClick = [this] { waveform.deleteSelected(); };
@@ -79,7 +82,12 @@ void SounDrawEditor::resized()
     deleteButton.setBounds (top.removeFromLeft (90));
     bar.setBounds (top.removeFromRight (60));
     barLabel.setBounds (top.removeFromRight (120));
-    status.setBounds (area.removeFromBottom (24));
+    auto bottom = area.removeFromBottom (28);
+    wetButton.setBounds (bottom.removeFromRight (140));
+    bottom.removeFromRight (8);
+    bounceButton.setBounds (bottom.removeFromRight (140));
+    status.setBounds (bottom);
+    area.removeFromBottom (6);
     auto parameters = area.removeFromBottom (28);
     divisionLabel.setBounds (parameters.removeFromLeft (90));
     division.setBounds (parameters.removeFromLeft (130));
@@ -134,7 +142,29 @@ void SounDrawEditor::changeListenerCallback (juce::ChangeBroadcaster*)
     if (const double cut = processor.getCutPreRollSeconds(); cut > 0.001)
         text << "  -  il Reverse inizia " << juce::String (cut, 2) << " s prima del progetto: alza \"Inizio a battuta\"";
     status.setText (text, juce::dontSendNotification);
+    bounceButton.setEnabled (processor.getVoice() != nullptr);
+    wetButton.setEnabled (processor.getVoice() != nullptr);
     waveform.refresh();
+}
+
+juce::File SounDrawEditor::exportFile (bool wetOnly)
+{
+    const auto result = processor.exportAudio (
+        wetOnly, juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("SounDraw"));
+    if (result.file == juce::File())
+    {
+        status.setText ("Esportazione fallita: controlla la cartella Documenti", juce::dontSendNotification);
+        return {};
+    }
+
+    juce::String text = "Metti la clip a battuta " + juce::String (result.bar) + " e disattiva SounDraw";
+    if (result.voiceBar != processor.getStartBar())
+        text << " (la voce entra a battuta " << result.voiceBar << ")";
+    const auto regions = processor.getRegions();
+    if (wetOnly && std::any_of (regions.begin(), regions.end(), [] (const Region& r) { return r.effectType == "stutter"; }))
+        text << ". Stutter: taglia la voce originale in quei punti";
+    status.setText (text, juce::dontSendNotification);
+    return result.file;
 }
 
 // Controlli della regione selezionata, con i nomi adatti al suo effetto.

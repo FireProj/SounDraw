@@ -17,6 +17,13 @@ struct Rendered
     juce::AudioBuffer<float> audio; // voce + effetti, ingressi e code compresi
 };
 
+struct Export
+{
+    juce::File file;     // vuoto se l'esportazione fallisce
+    int bar = 1;         // battuta a cui mettere la clip
+    int voiceBar = 1;    // battuta in cui la voce entra cosi' facendo
+};
+
 class SounDrawProcessor final : public juce::AudioProcessor,
                                 public juce::ChangeBroadcaster,
                                 private juce::Timer
@@ -63,6 +70,8 @@ public:
     void toggleLocalPlay() { localPlaying.store (! localPlaying.load()); }
     // Secondi di effetto che cadono prima dello zero del progetto (quindi non si sentono in FL).
     double getCutPreRollSeconds() const;
+    // WAV per la playlist: bounce, oppure solo effetti. Inizia sempre su una battuta.
+    Export exportAudio (bool wetOnly, const juce::File& folder);
     void seek (juce::int64 sourceSample);
     bool isPlaying() const { return localPlaying.load() || hostPlaying.load(); }
     bool isHostPlaying() const { return hostPlaying.load(); }

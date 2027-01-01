@@ -3,6 +3,7 @@
 
 #include "Engine.h"
 #include "Voice.h"
+#include "Wav.h"
 
 static int fail (const juce::String& message)
 {
@@ -53,19 +54,7 @@ int main (int argc, char** argv)
     juce::AudioBuffer<float> result;
     result.makeCopyOf (args.containsOption ("--wet") ? effects.wet : mixdown (voice->audio, effects));
 
-    juce::TemporaryFile temp (output);
-    {
-        std::unique_ptr<juce::OutputStream> stream = temp.getFile().createOutputStream();
-        const auto writer = juce::WavAudioFormat().createWriterFor (
-            stream, juce::AudioFormatWriterOptions()
-                        .withSampleRate (voice->rate)
-                        .withNumChannels (result.getNumChannels())
-                        .withBitsPerSample (32)
-                        .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
-        if (writer == nullptr || ! writer->writeFromAudioSampleBuffer (result, 0, result.getNumSamples()))
-            return fail ("scrittura fallita");
-    }
-    if (! temp.overwriteTargetFileWithTemporary())
+    if (! writeWav (output, result, voice->rate))
         return fail ("scrittura fallita");
 
     std::printf ("OK: %d campioni, %d canali, %.0f Hz, anticipo %d campioni\n",
